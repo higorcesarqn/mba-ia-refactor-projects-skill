@@ -217,6 +217,22 @@ utils/helpers.py (código morto)         utils/time.py, validators.py
 | Aplicação inicia sem erros | ✅ | ✅ | ✅ |
 | Endpoints originais respondem corretamente | ✅ 22/22 | ✅ 8/8 | ✅ 31/31 |
 
+### Screenshots das aplicações rodando após a refatoração
+
+Cada app foi iniciado com o código refatorado e exercitado com `curl` (terminal + log do servidor). Arquivos em `reports/screenshots/`.
+
+**Projeto 1 — code-smells-project (Flask):** login com payload de SQL injection rejeitado (401), `/admin/query` sem token → 403 e com token → 200.
+
+![Projeto 1 rodando](reports/screenshots/project-1-running.png)
+
+**Projeto 2 — ecommerce-api-legacy (Express):** checkout aprovado/recusado, relatório financeiro exige token, exclusão de usuário inexistente → 404 e cartão mascarado no log.
+
+![Projeto 2 rodando](reports/screenshots/project-2-running.png)
+
+**Projeto 3 — task-manager-api (Flask + SQLAlchemy):** CRUD de tasks com validação, login com token assinado e sem senha na resposta, `role: admin` sem token → 403.
+
+![Projeto 3 rodando](reports/screenshots/project-3-running.png)
+
 ### Logs das aplicações rodando após a refatoração
 
 Os logs completos (comparação de status com o baseline, respostas e log do servidor) estão em `reports/validation/`. Trechos:
