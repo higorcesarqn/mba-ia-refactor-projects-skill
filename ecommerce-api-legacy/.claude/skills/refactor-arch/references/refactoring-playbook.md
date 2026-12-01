@@ -519,9 +519,17 @@ Configure o logging uma vez no composition root (`logging.basicConfig(level=...)
 
 ---
 
-## P-14 — Proteger/remover endpoints perigosos e debug
+## P-14 — Proteger/remover endpoints perigosos, debug e controle de acesso por recurso
 
-**Passos**: (1) `debug` vem de config (default `False`); (2) endpoints administrativos exigem token de admin vindo do ambiente (sem token configurado → endpoint desabilitado, 403); (3) execução de SQL arbitrário: remover ou restringir a leitura (`SELECT` único, conexão `query_only`).
+**Passos**:
+1. `debug` vem de config (default `False`).
+2. Endpoints administrativos exigem token de admin vindo do ambiente (sem token configurado → endpoint desabilitado, 403).
+3. Execução de SQL arbitrário: remover ou restringir a leitura (`SELECT` único, conexão `query_only`).
+4. **Autenticação de usuário**: se o projeto já tem login, ele passa a emitir um **token assinado e com expiração** (`itsdangerous` / `crypto.createHmac` / JWT se a lib já existir), enviado em `Authorization: Bearer <token>`. Um token inválido ou expirado → 401.
+5. **Autorização do recurso inteiro**: toda rota que altera ou apaga uma conta (`PUT`/`PATCH`/`DELETE /users/<id>`, troca de senha/e-mail) só é permitida ao **próprio dono** (`requester.user_id == <id>`) ou a um **admin** (token de admin do ambiente ou usuário autenticado com papel admin). Anônimo → 401; outro usuário → 403. **Não** proteja só um campo e deixe o resto aberto (veja a armadilha no AP-05).
+6. **Regras por campo**, depois do passo 5: campos de privilégio (`role`, `active`) só podem ser alterados por admin, inclusive quando o dono edita a própria conta.
+
+A decisão "quem pode" é regra de negócio: fica no **controller** (que recebe um `Requester`). O middleware só **extrai** as credenciais da requisição.
 
 ```python
 # ANTES
@@ -544,3 +552,68 @@ def require_admin(view):
 # app.py
 app.run(host=settings.HOST, port=settings.PORT, debug=settings.DEBUG)
 ```
+
+**Autorização por recurso (passos 4–6):**
+
+```python
+# ANTES: qualquer anônimo troca a senha de qualquer conta (inclusive admin) e faz login como ela
+@user_bp.route("/users/<int:user_id>", methods=["PUT"])
+def update_user(user_id):
+    user = User.query.get(user_id)
+    data = request.get_json()
+    if "password" in data:
+        user.set_password(data["password"])
+    if "role" in data:
+        user.role = data["role"]
+    db.session.commit()
+
+# ERRADO (proteção parcial): só o campo role exige admin; senha/e-mail continuam abertos
+if "role" in data and not is_admin_request():
+    raise ForbiddenError(...)
+
+# DEPOIS: middlewares/auth.py só extrai as credenciais
+def bearer_token():
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    return token if scheme.lower() == "bearer" and token else None
+
+# controllers/user_controller.py: a regra fica no controller
+@dataclass(frozen=True)
+class Requester:
+    user_id: Optional[int] = None
+    is_admin: bool = False
+
+def _authorize_account_change(self, requester, target_id):
+    if requester.user_id is None and not requester.is_admin:
+        raise UnauthorizedError("Autenticação necessária")
+    if not requester.is_admin and requester.user_id != target_id:
+        raise ForbiddenError("Sem permissão para alterar este usuário")
+
+def update_user(self, user_id, data, requester):
+    self._authorize_account_change(requester, user_id)   # recurso inteiro primeiro
+    user = self.get_user(user_id)
+    if "role" in data or "active" in data:                 # depois, regras por campo
+        if not requester.is_admin:
+            raise ForbiddenError("Apenas administradores podem alterar papel ou status")
+    ...
+
+# routes/user_routes.py: a rota monta o requester e delega
+@user_bp.put("/users/<int:user_id>")
+def update_user(user_id):
+    requester = user_controller.resolve_requester(bearer_token(), has_admin_token())
+    return jsonify(user_controller.update_user(user_id, request.get_json(silent=True), requester).to_dict())
+```
+
+```javascript
+// Express: o mesmo padrão como middleware de rota
+const requireOwnerOrAdmin = (req, res, next) => {
+  const requester = req.requester; // preenchido por um middleware authenticate() a partir do Bearer token
+  if (!requester) return next(new UnauthorizedError('Autenticação necessária'));
+  if (!requester.isAdmin && requester.userId !== Number(req.params.id)) {
+    return next(new ForbiddenError('Sem permissão para alterar este usuário'));
+  }
+  next();
+};
+router.put('/users/:id', authenticate, requireOwnerOrAdmin, asyncHandler(userController.update));
+```
+
+**Validação obrigatória** (Fase 3.4): para cada rota protegida pelos passos 4–6, teste anônimo → 401, outro usuário → 403, dono → 2xx, admin → 2xx, e repita o ataque concreto (ex.: anônimo trocando a senha do admin do seed e tentando logar com a senha nova → deve falhar).

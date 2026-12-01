@@ -1,6 +1,11 @@
 # Audit Report — Projeto 3 (task-manager-api)
 
-> Saída da execução da skill `/refactor-arch` (Fases 1 e 2) no projeto `task-manager-api/`.
+> Saída das execuções da skill `/refactor-arch` (Fases 1 e 2) no projeto `task-manager-api/`.
+>
+> - **Execução 1**: código original (abaixo).
+> - **Execução 2**: re-execução após a correção do padrão P-14 (autorização do recurso inteiro, dono ou admin), feita porque a Execução 1 protegeu só o campo `role` e deixou `PUT`/`DELETE /users/<id>` abertos. Ver [Execução 2](#execução-2--re-execução-após-correção-do-p-14).
+
+## Execução 1 — código original
 
 ```
 ================================
@@ -164,6 +169,105 @@ Key moves: (1) config via env; (2) extrair controllers das rotas; (3) eliminar N
 ```
 ================================
 Total: 15 findings
+================================
+Phase 2 complete. Proceed with refactoring (Phase 3)? [y/n]
+> y
+```
+
+---
+
+## Execução 2 — re-execução após correção do P-14
+
+Motivo: na Execução 1, o F-03 recomendou exigir `X-Admin-Token` só para atribuir `role`. O `PUT /users/<id>` continuou aberto para os demais campos: um anônimo trocava a senha de `joao@email.com` (admin no `seed.py`) e fazia login como ele. A skill foi corrigida (catálogo AP-05: "armadilha da proteção parcial" e matriz de acesso obrigatória na Fase 2; playbook P-14: passos 4 a 6, dono ou admin no recurso inteiro; Fase 3.4: teste de autorização obrigatório) e executada de novo sobre o estado atual do projeto.
+
+```
+================================
+PHASE 1: PROJECT ANALYSIS
+================================
+Language:      Python 3 (ambiente: 3.14)
+Framework:     Flask 3.0.0
+Dependencies:  flask-sqlalchemy 3.1.1, flask-cors 4.0.0, python-dotenv 1.0.0 (itsdangerous via Flask)
+Domain:        Task Manager (usuários com papéis user/manager/admin, tasks com prioridade/prazo, categorias, relatórios)
+Architecture:  MVC já aplicado na Execução 1 (config/, models/, controllers/, routes/, services/, middlewares/,
+               composition root em app.py); autenticação só por X-Admin-Token; /login emite token que nada verifica
+Entry point:   app.py (create_app)
+Source files:  28 files analyzed | ~1080 lines of code
+DB tables:     users, tasks, categories (SQLite via SQLAlchemy, seed.py)
+Endpoints:     22 endpoints mapeados
+================================
+```
+
+**Matriz de acesso (endpoints que alteram dados):**
+
+| Endpoint | Quem pode hoje | Quem deveria poder |
+|---|---|---|
+| `POST /users` com `role` ≠ user | admin (X-Admin-Token) | admin |
+| `POST /users` com `role` user | qualquer um | qualquer um (cadastro público) |
+| `PUT /users/<id>` (nome, e-mail, **senha**, active) | **qualquer um, inclusive anônimo** | dono ou admin |
+| `PUT /users/<id>` campo `role` | admin (X-Admin-Token) | admin |
+| `DELETE /users/<id>` | **qualquer um, inclusive anônimo** | dono ou admin |
+| `POST/PUT/DELETE /tasks`, `/categories` | qualquer um | ver R-05 |
+
+Ataque reproduzido no código atual (`reports/validation/project-3-rerun.md`): `PUT /users/1 {"password":"hacked123"}` sem credenciais → 200; `POST /login` com `joao@email.com` / `hacked123` → 200 (conta admin tomada).
+
+```
+================================
+ARCHITECTURE AUDIT REPORT
+================================
+Project: task-manager-api (Execução 2)
+Stack:   Python + Flask 3.0 + Flask-SQLAlchemy 3.1
+Files:   28 analyzed | ~1080 lines of code
+Date:    2026-11-30
+```
+
+## Summary
+CRITICAL: 2 | HIGH: 1 | MEDIUM: 1 | LOW: 1 | Total: 5
+
+## Findings
+
+### R-01 [CRITICAL] Edição de conta sem autorização: account takeover (AP-05)
+File: routes/user_routes.py:26-29, controllers/user_controller.py:83-104
+Description: `PUT /users/<id>` não verifica quem está chamando. Só o campo `role` exige `X-Admin-Token` (proteção parcial); `password`, `email`, `name` e `active` de **qualquer** conta podem ser alterados por um cliente anônimo.
+Impact: Anônimo troca a senha de `joao@email.com` (admin no seed) e faz login como ele: escalonamento de privilégio completo, sem tocar no campo `role`. Também desativa ou sequestra o e-mail de qualquer usuário.
+Recommendation: Autorização do recurso inteiro no controller: dono (`Authorization: Bearer` com o próprio id) ou admin; anônimo → 401, outro usuário → 403. `role` e `active` só por admin (Playbook P-14, passos 4–6).
+
+### R-02 [CRITICAL] Exclusão de conta sem autenticação (AP-05)
+File: routes/user_routes.py:31-34, controllers/user_controller.py:106-111
+Description: `DELETE /users/<id>` apaga o usuário e todas as tasks dele sem nenhuma verificação de identidade.
+Impact: Qualquer cliente apaga qualquer conta (inclusive admins) e os dados associados.
+Recommendation: Mesma regra dono ou admin do R-01 (Playbook P-14, passo 5).
+
+### R-03 [HIGH] Token de login emitido, mas nunca verificado (AP-05)
+File: controllers/user_controller.py:19-20, controllers/user_controller.py:126
+Description: `/login` assina um token com `URLSafeTimedSerializer`, mas nenhuma rota o lê: não existe autenticação de usuário, só o `X-Admin-Token` global. Sem `max_age`, o token também não expiraria se fosse usado.
+Impact: Não há como o servidor saber quem é o solicitante, o que torna o R-01 e o R-02 impossíveis de corrigir sem isso.
+Recommendation: Ler `Authorization: Bearer`, validar assinatura e expiração (`max_age` vindo da config), resolver o usuário ativo; token inválido → 401 (Playbook P-14, passo 4).
+
+### R-04 [MEDIUM] Mutações de tasks e categorias sem autenticação (AP-05)
+File: routes/task_routes.py:17-30, routes/category_routes.py:12-23
+Description: `POST/PUT/DELETE /tasks` e `/categories` aceitam qualquer cliente, como no projeto original.
+Impact: Qualquer cliente altera ou apaga tasks/categorias de outros usuários.
+Recommendation: Exigir autenticação e checar dono/papel. **Não aplicado nesta execução**: o domínio permite atribuir task a outro usuário (`user_id` no body) e o projeto original não define regra de propriedade para tasks nem categorias; exigir token em todas as rotas mudaria o contrato de 9 endpoints validados. Registrado como recomendação; contas (R-01/R-02) são o caminho de escalonamento de privilégio e foram priorizadas.
+
+### R-05 [LOW] Lógica de token acoplada ao UserController (AP-08)
+File: controllers/user_controller.py:19-20
+Description: O controller recebe `secret_key` e instancia o serializer de token internamente.
+Impact: Emissão e verificação de token não podem ser reaproveitadas pelo middleware nem trocadas em teste.
+Recommendation: `services/token_service.py` (emite/verifica com `max_age`) criado no composition root e injetado (Playbook P-07).
+
+## Deprecated APIs
+| Local | API deprecated | Substituto moderno |
+|---|---|---|
+| — | Nenhuma API deprecated detectada (corrigidas na Execução 1) | — |
+
+## Architecture Assessment
+Current:  MVC aplicado; falta a camada de autenticação de usuário e a regra de autorização por recurso.
+Target:   `services/token_service.py`; `middlewares/auth.py` só extrai credenciais (`bearer_token()`, `has_admin_token()`); `UserController` resolve o `Requester` e aplica dono ou admin em `update_user`/`delete_user`.
+Key moves: (1) TokenService com expiração; (2) Requester no controller; (3) PUT/DELETE /users/<id> dono ou admin; (4) role/active só admin; (5) teste de autorização na validação.
+
+```
+================================
+Total: 5 findings
 ================================
 Phase 2 complete. Proceed with refactoring (Phase 3)? [y/n]
 > y

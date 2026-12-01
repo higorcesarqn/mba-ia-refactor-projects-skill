@@ -22,8 +22,15 @@ database.py         # instância SQLAlchemy
 models/             # entidades + regras intrínsecas (is_overdue, hash de senha, serialização segura)
 controllers/        # task, user, report, category — validação e fluxo
 routes/             # Blueprints finos (views)
-services/           # notificações (SMTP configurável)
-middlewares/        # error handler central + verificação de admin
+services/           # notificações (SMTP configurável) e tokens de login (assinados, com expiração)
+middlewares/        # error handler central + extração de credenciais (Bearer, X-Admin-Token)
 utils/              # helpers genéricos (tempo, validadores)
 errors.py           # erros de domínio
 ```
+
+## Autenticação e permissões
+
+- `POST /login` devolve um `token` assinado que expira em `TOKEN_MAX_AGE_SECONDS` (padrão 8 h). Envie-o como `Authorization: Bearer <token>`.
+- `PUT /users/<id>` e `DELETE /users/<id>`: só o próprio usuário ou um admin. Anônimo → 401, outro usuário → 403.
+- Admin = usuário com papel `admin` (ex.: `joao@email.com` no seed) ou o header `X-Admin-Token: <ADMIN_TOKEN>`.
+- Atribuir papel `admin`/`manager` e alterar `active` exigem admin.

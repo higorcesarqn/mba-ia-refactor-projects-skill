@@ -52,7 +52,7 @@ Requisição HTTP
 
 ### Middlewares (`middlewares/`)
 - **Error handler central**: converte erros de domínio em respostas HTTP (`{"erro": msg}` / `{"error": msg}` mantendo a chave usada pelo projeto original) e erros inesperados em 500 genérico **sem vazar detalhes**, logando o stack trace.
-- Autenticação de endpoints administrativos.
+- Autenticação: extrai e verifica credenciais (token de admin, `Authorization: Bearer`). A **autorização** ("este solicitante pode alterar este recurso?", dono ou admin) é regra de negócio e fica no controller.
 - Wrapper `asyncHandler` (Express 4) para encaminhar rejeições de Promise ao error handler.
 
 ### Entry point / Composition root (`app.py` / `src/app.js` + `server.js`)

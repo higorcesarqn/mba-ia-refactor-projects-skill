@@ -22,8 +22,10 @@ class Settings:
     SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
     SECRET_KEY_FROM_ENV = bool(os.environ.get("SECRET_KEY"))
 
-    # Necessário para atribuir papéis privilegiados (admin/manager). Vazio = ninguém pode.
+    # Token de serviço com poderes de admin (header X-Admin-Token). Vazio = desabilitado.
     ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
+    # Validade do token emitido por /login (header Authorization: Bearer).
+    TOKEN_MAX_AGE_SECONDS = int(os.environ.get("TOKEN_MAX_AGE_SECONDS", str(8 * 60 * 60)))
 
     SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "sqlite:///tasks.db")
     SQLALCHEMY_TRACK_MODIFICATIONS = False

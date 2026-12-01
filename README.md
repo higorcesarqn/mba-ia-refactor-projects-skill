@@ -113,6 +113,7 @@ Cada entrada tem **sinais objetivos** (regex para grep) e **sinais estruturais**
 | Linhas exatas no relatório | O SKILL.md exige ler todos os arquivos (sem amostragem) e reler o trecho antes de citar a linha; o template traz um exemplo bom e um ruim de finding. |
 | `sqlite3` do Node sem binário pré-compilado para Node 26 (ambiente local) | Execução com Node 22 LTS via `mise`; `engines` adicionado ao `package.json` e nota no README do projeto. |
 | `datetime.utcnow()` → `datetime.now(timezone.utc)` quebra comparação com colunas naive do SQLite | Helper `utils/time.utcnow()` que devolve UTC naive (documentado no playbook P-11). |
+| **Correção pós-avaliação: proteção parcial de conta no projeto 3.** Na Execução 1 o P-14 só exigia admin para mudar `role`; `PUT /users/<id>` continuou aberto e um anônimo trocava a senha de `joao@email.com` (admin no seed) e entrava na conta. `DELETE /users/<id>` também estava aberto. | A skill foi corrigida e executada de novo no projeto 3 (Execução 2). **AP-05** ganhou a "armadilha da proteção parcial" e o grep de rotas de conta. **P-14** ganhou os passos 4–6: token Bearer assinado e com expiração; autorização do **recurso inteiro** (dono ou admin, anônimo → 401, outro usuário → 403); `role`/`active` só por admin. A **Fase 2** agora monta uma matriz de acesso ("quem pode chamar hoje × quem deveria") e a **Fase 3.4** exige teste de autorização reproduzindo o ataque. Log: `reports/validation/project-3-rerun.md`. |
 | Senhas de seed passando a ser hash sem quebrar o login | Seeds re-hasheiam as senhas; as credenciais de exemplo continuam valendo (validado: `POST /login` com `joao@email.com` retorna 200 nos dois projetos Python). |
 
 ---
@@ -126,6 +127,7 @@ Cada entrada tem **sinais objetivos** (regex para grep) e **sinais estruturais**
 | 1 — code-smells-project | Python + Flask 3.1.1 | 5 | 5 | 5 | 4 | **19** | nenhuma (declarado no relatório) |
 | 2 — ecommerce-api-legacy | Node.js + Express 4.18 | 4 | 5 | 4 | 3 | **16** | nenhuma chamada deprecated; estilo só-callback anotado |
 | 3 — task-manager-api | Python + Flask 3.0 + SQLAlchemy | 3 | 3 | 6 | 3 | **15** | `datetime.utcnow()` e `Query.get()` (33 ocorrências) |
+| 3 — task-manager-api, **Execução 2** (após correção do P-14) | Python + Flask 3.0 + SQLAlchemy | 2 | 1 | 1 | 1 | **5** | nenhuma (corrigidas na Execução 1) |
 
 Todos os problemas da análise manual aparecem nos relatórios da skill.
 
@@ -189,8 +191,8 @@ utils/helpers.py (código morto)         utils/time.py, validators.py
 | 2 | Erros passam de texto puro para JSON `{"error": "<mesma mensagem>"}` (mesmos status) | Error handler central |
 | 2 | Relatório financeiro e `DELETE /api/users/:id` exigem `X-Admin-Token`; delete remove matrículas/pagamentos e responde 404 se o usuário não existe | Segurança / integridade |
 | 2 | Pagamento recusado não cria mais o usuário antes de recusar | Transação |
-| 3 | `password` removido das respostas; `token` agora é assinado (itsdangerous) | Segurança |
-| 3 | Atribuir `role` admin/manager exige `X-Admin-Token` (403 sem ele) | Escalonamento de privilégio |
+| 3 | `password` removido das respostas; `token` agora é assinado (itsdangerous) e expira (`TOKEN_MAX_AGE_SECONDS`, padrão 8 h) | Segurança |
+| 3 | `PUT` e `DELETE /users/<id>` exigem o próprio dono (`Authorization: Bearer <token do /login>`) ou um admin (usuário com papel admin ou `X-Admin-Token`): anônimo → 401, outro usuário → 403. Atribuir `role` admin/manager e alterar `active` só por admin (403) | Account takeover / escalonamento de privilégio (Execução 2) |
 | 3 | Entradas inválidas que davam 500 (priority string, `int('abc')`, body ausente) agora dão 400; delete de categoria desvincula as tasks | Correção |
 
 ### Checklist de validação
@@ -216,6 +218,7 @@ utils/helpers.py (código morto)         utils/time.py, validators.py
 | Entry point claro | ✅ `app.py` | ✅ `src/server.js` | ✅ `app.py` |
 | Aplicação inicia sem erros | ✅ | ✅ | ✅ |
 | Endpoints originais respondem corretamente | ✅ 22/22 | ✅ 8/8 | ✅ 31/31 |
+| Controle de acesso (Fase 3.4, adicionado na Execução 2 da skill) | ✅ `/admin/*` sem token → 403 | ✅ relatório e `DELETE /api/users/:id` sem token → 403 | ✅ `PUT`/`DELETE /users/<id>`: anônimo → 401, conta alheia → 403 |
 
 ### Screenshots das aplicações rodando após a refatoração
 
@@ -229,7 +232,7 @@ Cada app foi iniciado com o código refatorado e exercitado com `curl` (terminal
 
 ![Projeto 2 rodando](reports/screenshots/project-2-running.png)
 
-**Projeto 3 — task-manager-api (Flask + SQLAlchemy):** CRUD de tasks com validação, login com token assinado e sem senha na resposta, `role: admin` sem token → 403.
+**Projeto 3 — task-manager-api (Flask + SQLAlchemy), Execução 2:** o ataque do revisor (anônimo trocando a senha do admin `joao@email.com`) agora dá 401 e o login com a senha nova falha; outro usuário → 403; o dono altera a própria conta com o token do `/login`; um admin altera o `role` de outro usuário.
 
 ![Projeto 3 rodando](reports/screenshots/project-3-running.png)
 
@@ -253,6 +256,18 @@ POST /api/checkout -> 400                               refatorado: 400 ✓   {"
 GET /api/admin/financial-report -> 200                  refatorado: 200 ✓
 DELETE /api/users/1 -> 200                              refatorado: 200 ✓
 [...] INFO Processando pagamento de 497 com cartão ****4444     ← antes: número completo + chave do gateway
+```
+
+**Projeto 3, Execução 2** (`reports/validation/project-3-rerun.md`): ataque do revisor antes e depois
+```
+ANTES  ATAQUE: anônimo PUT /users/1 {password}            -> 200
+ANTES  ATAQUE: login joao@email.com com a senha nova       -> 200   ← conta admin tomada
+DEPOIS ATAQUE: anônimo PUT /users/1 {password}            -> 401
+DEPOIS ATAQUE: login joao@email.com com a senha nova       -> 401
+DEPOIS maria (user) PUT /users/1 (conta alheia)           -> 403
+DEPOIS maria (user) PUT /users/2 {name,password} (própria) -> 200
+DEPOIS joao (admin) PUT /users/3 {role:manager}           -> 200
+# baseline: 31/31 com o mesmo status
 ```
 
 **Projeto 3** (`reports/validation/project-3.md`)
@@ -320,6 +335,10 @@ cd task-manager-api && pip install -r requirements.txt
 python seed.py && SECRET_KEY=dev python app.py
 curl localhost:5000/tasks
 curl localhost:5000/reports/summary
+# editar a própria conta: token do /login no header Authorization (anônimo → 401, conta alheia → 403)
+TOKEN=$(curl -s -X POST localhost:5000/login -H 'Content-Type: application/json' \
+  -d '{"email":"maria@email.com","password":"abcd"}' | python -c 'import sys,json; print(json.load(sys.stdin)["token"])')
+curl -X PUT localhost:5000/users/2 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"Maria S."}'
 ```
 
 O que verificar: a aplicação sobe sem erro, os endpoints respondem com os mesmos status do original (ver `reports/validation/`), e os greps do final de `anti-patterns-catalog.md` não encontram ocorrências.

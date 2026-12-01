@@ -37,10 +37,12 @@ Cada entrada tem: **ID**, **severidade padrão**, **sinais de detecção** (obje
 - **Por que importa**: vazamento do banco ou de logs compromete credenciais/cartões; MD5 é quebrado por força bruta em segundos.
 - **Correção**: Playbook **P-04** e **P-05**.
 
-### AP-05 — Endpoints administrativos/perigosos sem autenticação
+### AP-05 — Endpoints administrativos/perigosos sem autenticação ou sem autorização por recurso
 - **Sinais objetivos**: rotas `/admin/...` sem verificação de identidade; endpoint que executa SQL arbitrário recebido no body (`cursor.execute(dados["sql"])`); reset/drop de banco via HTTP; `debug=True` hardcoded em `app.run`; `host="0.0.0.0"` + debug.
-- **Por que importa**: qualquer cliente lê/apaga o banco inteiro; o debugger do Werkzeug permite execução remota de código.
-- **Correção**: Playbook **P-14**.
+- **Sinais de controle de acesso quebrado (Broken Access Control / IDOR)**: `PUT`/`PATCH`/`DELETE` em `/users/<id>` (ou qualquer recurso que represente uma conta: perfil, senha, e-mail, papel) que **não compara o solicitante com o `<id>` da URL**: qualquer cliente anônimo altera senha/e-mail de outra conta e depois faz login como ela (*account takeover*). Para cada endpoint que altera ou apaga um recurso, responda: *quem pode chamar isto?* Se a resposta é "qualquer um", é um finding.
+- **Armadilha (proteção parcial)**: proteger só um **campo** (ex.: exigir admin para mudar `role`) enquanto o resto do recurso continua aberto **não resolve**: trocar a senha de uma conta admin dá o mesmo privilégio que mudar o `role`. A autorização é sobre **o recurso inteiro** (dono ou admin); as regras por campo (`role`, `active`: só admin) vêm **depois**, como camada extra.
+- **Por que importa**: qualquer cliente lê/apaga o banco inteiro; o debugger do Werkzeug permite execução remota de código; qualquer pessoa assume a conta de outra, inclusive a de administradores.
+- **Correção**: Playbook **P-14** (passos 4–6 para autorização por recurso).
 
 ---
 
@@ -157,6 +159,8 @@ grep -rnE "execute\(.*(\+|f\"|f')|(SELECT|INSERT|UPDATE|DELETE).*['\"]\s*\+" <sr
 grep -rnEi "md5|sha1|base64|'password':|\"senha\":|senha\"\]" <src>
 # AP-05 debug / admin
 grep -rnE "debug\s*=\s*True|/admin|execute\(query\)" <src>
+# AP-05 rotas que alteram/apagam contas: cada ocorrência precisa de checagem dono-ou-admin
+grep -rnE "(put|patch|delete)\(['\"]/users?/|methods=\[['\"](PUT|PATCH|DELETE)" <src>
 # AP-13 except genérico
 grep -rnE "except\s*:|except Exception|catch\s*\(\w*\)\s*\{\s*\}" <src>
 # AP-14 deprecated

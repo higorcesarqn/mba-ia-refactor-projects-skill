@@ -17,6 +17,7 @@ from routes.report_routes import build_report_blueprint
 from routes.task_routes import build_task_blueprint
 from routes.user_routes import build_user_blueprint
 from services.notification_service import NotificationService
+from services.token_service import TokenService
 
 
 def create_app(settings=Settings):
@@ -31,9 +32,10 @@ def create_app(settings=Settings):
         app.logger.warning("SECRET_KEY não definida no ambiente; tokens valerão só até o restart")
 
     notification_service = NotificationService.from_config(app.config)
+    token_service = TokenService(settings.SECRET_KEY, settings.TOKEN_MAX_AGE_SECONDS)
 
     app.register_blueprint(build_task_blueprint(TaskController(notification_service)))
-    app.register_blueprint(build_user_blueprint(UserController(settings.SECRET_KEY)))
+    app.register_blueprint(build_user_blueprint(UserController(token_service)))
     app.register_blueprint(build_report_blueprint(ReportController()))
     app.register_blueprint(build_category_blueprint(CategoryController()))
 

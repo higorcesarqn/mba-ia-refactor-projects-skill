@@ -85,6 +85,7 @@ Objetivo: produzir um relatório confiável, verificável e priorizado.
 4. Regras de qualidade do relatório:
    - Agrupe ocorrências idênticas do mesmo anti-pattern em um finding, listando todas as localizações.
    - Ordene por severidade: CRITICAL → HIGH → MEDIUM → LOW.
+   - **Sempre** monte a matriz de acesso: para cada endpoint que cria, altera ou apaga dados (em especial contas: `/users/<id>`, senha, e-mail, papel), anote *quem pode chamá-lo hoje* e *quem deveria poder*. Endpoint de conta sem checagem dono-ou-admin é AP-05 (CRITICAL), mesmo que algum campo isolado já esteja protegido.
    - **Sempre** verifique APIs deprecated (seção AP-14 do catálogo) para a versão de runtime/biblioteca detectada na Fase 1. Se não houver, declare explicitamente "Nenhuma API deprecated detectada".
    - Não invente problemas. Cada finding precisa ser verificável no código.
    - Projetos parcialmente organizados também têm problemas: avalie se cada camada existente cumpre seu papel (ex.: rotas com regra de negócio, models expondo dados sensíveis, services com credenciais).
@@ -141,7 +142,8 @@ Regras invioláveis:
 2. Suba a aplicação refatorada em background com as variáveis de ambiente necessárias.
 3. Repita **exatamente** as chamadas do baseline e compare status e formato de resposta. Toda divergência deve ser uma mudança intencional documentada; caso contrário, corrija e repita.
 4. Reexecute os greps de sinais objetivos do catálogo (SQL concatenado, segredos, `except:` genérico, APIs deprecated) para confirmar que não restaram ocorrências.
-5. Derrube a aplicação e remova artefatos gerados pela validação (bancos de teste, caches).
+5. **Teste de autorização**: para cada endpoint protegido (admin ou dono-ou-admin), chame-o como anônimo (401/403), como outro usuário (403), como dono e como admin (2xx). Reproduza o ataque que motivou o finding (ex.: anônimo trocando a senha de um admin e tentando logar com ela) e confirme que **falha**. Um único caminho aberto reprova a validação.
+6. Derrube a aplicação e remova artefatos gerados pela validação (bancos de teste, caches).
 
 ### 3.5 Resumo final
 
@@ -164,6 +166,7 @@ PHASE 3: REFACTORING COMPLETE
   ✓/✗ Application boots without errors
   ✓/✗ All endpoints respond correctly (<N>/<N> com mesmo status do baseline)
   ✓/✗ Zero anti-patterns remaining (greps de sinais objetivos)
+  ✓/✗ Access control (anônimo/outro usuário bloqueados em todos os endpoints protegidos)
 
 ## How to run
 <comandos>

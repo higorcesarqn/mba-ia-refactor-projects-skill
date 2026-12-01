@@ -1,7 +1,8 @@
 """Controller de Usuário — cadastro, consulta, autenticação e permissões."""
 import logging
+from dataclasses import dataclass
+from typing import Optional
 
-from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import func
 
 from database import db
@@ -12,12 +13,50 @@ from utils.validators import is_valid_email
 
 logger = logging.getLogger(__name__)
 
-TOKEN_SALT = "auth-token"
+
+
+@dataclass(frozen=True)
+class Requester:
+    """Quem está fazendo a requisição: usuário autenticado (user_id) e/ou admin."""
+    user_id: Optional[int] = None
+    is_admin: bool = False
+
+    @property
+    def is_authenticated(self):
+        return self.is_admin or self.user_id is not None
+
+
+ANONYMOUS = Requester()
 
 
 class UserController:
-    def __init__(self, secret_key):
-        self.serializer = URLSafeTimedSerializer(secret_key, salt=TOKEN_SALT)
+    def __init__(self, token_service):
+        self.token_service = token_service
+
+    # ---------- autenticação / autorização ----------
+    def resolve_requester(self, bearer_token=None, has_admin_token=False):
+        """Monta o Requester a partir das credenciais extraídas pelo middleware.
+
+        Token Bearer presente mas inválido/expirado, ou de usuário inexistente/inativo → 401.
+        Admin = X-Admin-Token válido ou usuário autenticado com papel admin.
+        """
+        user_id = None
+        is_admin = has_admin_token
+        if bearer_token is not None:
+            user_id = self.token_service.user_id_from(bearer_token)
+            user = db.session.get(User, user_id) if user_id is not None else None
+            if not user or not user.active:
+                raise UnauthorizedError("Token inválido ou expirado")
+            is_admin = is_admin or user.is_admin()
+        return Requester(user_id=user_id, is_admin=is_admin)
+
+    @staticmethod
+    def _authorize_account_change(requester, target_user_id):
+        """Alterar/apagar uma conta: só o próprio dono ou um admin (o recurso inteiro, não um campo)."""
+        if not requester.is_authenticated:
+            raise UnauthorizedError("Autenticação necessária")
+        if not requester.is_admin and requester.user_id != target_user_id:
+            raise ForbiddenError("Sem permissão para alterar este usuário")
 
     # ---------- validação ----------
     @staticmethod
@@ -29,10 +68,10 @@ class UserController:
             raise ConflictError("Email já cadastrado")
 
     @staticmethod
-    def _validate_role(role, is_admin_request):
+    def _validate_role(role, is_admin):
         if role not in VALID_ROLES:
             raise ValidationError("Role inválido")
-        if role != ROLE_USER and not is_admin_request:
+        if role != ROLE_USER and not is_admin:
             raise ForbiddenError("Apenas administradores podem atribuir este papel")
 
     # ---------- consultas ----------
@@ -54,7 +93,7 @@ class UserController:
         return db.session.execute(db.select(Task).filter_by(user_id=user_id)).scalars().all()
 
     # ---------- comandos ----------
-    def create_user(self, data, is_admin_request=False):
+    def create_user(self, data, requester=ANONYMOUS):
         if not data:
             raise ValidationError("Dados inválidos")
         name, email, password = data.get("name"), data.get("email"), data.get("password")
@@ -71,7 +110,7 @@ class UserController:
         if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
             raise ValidationError(f"Senha deve ter no mínimo {MIN_PASSWORD_LENGTH} caracteres")
         self._validate_email_unique(email)
-        self._validate_role(role, is_admin_request)
+        self._validate_role(role, requester.is_admin)
 
         user = User(name=name, email=email, role=role)
         user.set_password(password)
@@ -80,7 +119,8 @@ class UserController:
         logger.info("Usuário criado: %s", user.id)
         return user
 
-    def update_user(self, user_id, data, is_admin_request=False):
+    def update_user(self, user_id, data, requester=ANONYMOUS):
+        self._authorize_account_change(requester, user_id)
         user = self.get_user(user_id)
         if not data:
             raise ValidationError("Dados inválidos")
@@ -95,15 +135,18 @@ class UserController:
                 raise ValidationError("Senha muito curta")
             user.set_password(data["password"])
         if "role" in data:
-            self._validate_role(data["role"], is_admin_request)
+            self._validate_role(data["role"], requester.is_admin)
             user.role = data["role"]
         if "active" in data:
+            if not requester.is_admin:
+                raise ForbiddenError("Apenas administradores podem ativar ou desativar usuários")
             user.active = bool(data["active"])
 
         db.session.commit()
         return user
 
-    def delete_user(self, user_id):
+    def delete_user(self, user_id, requester=ANONYMOUS):
+        self._authorize_account_change(requester, user_id)
         user = self.get_user(user_id)
         db.session.execute(db.delete(Task).where(Task.user_id == user_id))
         db.session.delete(user)
@@ -123,5 +166,5 @@ class UserController:
         if not user.active:
             raise ForbiddenError("Usuário inativo")
 
-        token = self.serializer.dumps({"user_id": user.id})
+        token = self.token_service.issue(user.id)
         return user, token
